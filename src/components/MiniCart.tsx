@@ -11,9 +11,20 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
 import { useCart } from "@/contexts/CartContext";
+import { formatCurrencyBRL } from "@/lib/currency";
 
 const MiniCart = () => {
-  const { items, totalItems, subtotal, removeFromCart } = useCart();
+  const { items, totalItems, subtotal, removeFromCart, isAuthenticated } = useCart();
+
+  if (!isAuthenticated) {
+    return (
+      <Link to="/auth">
+        <Button variant="ghost" size="icon">
+          <ShoppingCart className="h-5 w-5" />
+        </Button>
+      </Link>
+    );
+  }
 
   return (
     <Sheet>
@@ -65,7 +76,7 @@ const MiniCart = () => {
                       <p className="text-xs text-muted-foreground">por {item.artist}</p>
                       <div className="flex items-center justify-between mt-2">
                         <span className="text-sm font-bold text-primary">
-                          R$ {item.price.toFixed(2)}
+                          {formatCurrencyBRL(item.price)}
                         </span>
                         <span className="text-xs text-muted-foreground">
                           Qtd: {item.quantity}
@@ -87,7 +98,7 @@ const MiniCart = () => {
               <div className="space-y-4 pt-4 border-t">
                 <div className="flex justify-between text-lg font-bold">
                   <span>Subtotal</span>
-                  <span className="text-primary">R$ {subtotal.toFixed(2)}</span>
+                  <span className="text-primary">{formatCurrencyBRL(subtotal)}</span>
                 </div>
                 <Link to="/carrinho" className="block">
                   <Button className="w-full" size="lg">

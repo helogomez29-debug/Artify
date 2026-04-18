@@ -4,7 +4,7 @@ import heroBanner from "@/assets/hero-banner.jpg";
 
 const Hero = () => {
   return (
-    <section className="relative h-[600px] flex items-center justify-center overflow-hidden">
+    <section className="relative min-h-[520px] md:min-h-[600px] flex items-center justify-center overflow-hidden">
       {/* Background Image */}
       <div 
         className="absolute inset-0 bg-cover bg-center"
@@ -15,11 +15,11 @@ const Hero = () => {
 
       {/* Content */}
       <div className="container relative z-10 px-4 md:px-6">
-        <div className="max-w-2xl animate-fade-in-up">
-          <h1 className="text-5xl md:text-6xl lg:text-7xl font-bold mb-6 leading-tight">
+        <div className="max-w-2xl animate-fade-in-up py-12 md:py-0">
+          <h1 className="text-3xl sm:text-4xl md:text-6xl lg:text-7xl font-bold mb-4 md:mb-6 leading-tight">
             Arte e Autenticidade em Cada Peça
           </h1>
-          <p className="text-lg md:text-xl text-muted-foreground mb-8 max-w-lg">
+          <p className="text-base sm:text-lg md:text-xl text-muted-foreground mb-6 md:mb-8 max-w-lg">
             Descubra produtos artesanais únicos, feitos à mão por artistas apaixonados. 
             Cada criação conta uma história.
           </p>

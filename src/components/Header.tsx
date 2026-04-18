@@ -1,51 +1,70 @@
-import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import type { Session } from "@supabase/supabase-js";
-import { Bell, Heart, MessageSquare, Search, User } from "lucide-react";
+import { Bell, Heart, Search, Store, User } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
-import { ScrollArea } from "@/components/ui/scroll-area";
-import { useFavorites } from "@/contexts/FavoritesContext";
 import { useNotifications } from "@/contexts/NotificationsContext";
-import { products, type Product } from "@/data/products";
-import { artisans, type Artisan } from "@/data/artisans";
+import { useDatabaseProducts, useDatabaseStores } from "@/hooks/useDatabaseProducts";
 import { supabase } from "@/lib/supabase";
+import { formatCurrencyBRL } from "@/lib/currency";
 import MiniCart from "./MiniCart";
 
 type SearchResult =
-  | { type: "product"; item: Product }
-  | { type: "store"; item: Artisan };
+  | { type: "product"; id: string; name: string; price: number; image: string }
+  | { type: "store"; id: string; name: string };
 
 const Header = () => {
   const navigate = useNavigate();
-  const { favorites } = useFavorites();
-  const { notifications, unreadCount, markAsRead, markAllAsRead } = useNotifications();
+  const location = useLocation();
+  const { notifications, unreadCount, removeNotification, markAllAsRead } = useNotifications();
+  const { data: products = [] } = useDatabaseProducts();
+  const { data: stores = [] } = useDatabaseStores();
+  const isViewingOrders = location.pathname === "/cliente" && new URLSearchParams(location.search).get("tab") === "pedidos";
+
   const [searchQuery, setSearchQuery] = useState("");
   const [showSearchResults, setShowSearchResults] = useState(false);
   const [showNotifications, setShowNotifications] = useState(false);
   const [session, setSession] = useState<Session | null>(null);
   const [isArtisan, setIsArtisan] = useState(false);
-  const searchRef = useRef<HTMLDivElement>(null);
+  const desktopSearchRef = useRef<HTMLDivElement>(null);
+  const mobileSearchRef = useRef<HTMLDivElement>(null);
   const notifRef = useRef<HTMLDivElement>(null);
 
-  const searchResults: SearchResult[] = searchQuery
-    ? [
-        ...products
-          .filter((p) => p.name.toLowerCase().includes(searchQuery.toLowerCase()))
-          .slice(0, 3)
-          .map((p) => ({ type: "product" as const, item: p })),
-        ...artisans
-          .filter((a) => a.storeName.toLowerCase().includes(searchQuery.toLowerCase()))
-          .slice(0, 2)
-          .map((a) => ({ type: "store" as const, item: a })),
-      ]
-    : [];
+  const searchResults: SearchResult[] = useMemo(() => {
+    if (!searchQuery.trim()) return [];
+    const q = searchQuery.toLowerCase();
+
+    const productMatches: SearchResult[] = products
+      .filter((p) => (p.name ?? "").toLowerCase().includes(q))
+      .slice(0, 4)
+      .map((p) => ({
+        type: "product",
+        id: p.id,
+        name: p.name,
+        price: p.price,
+        image: p.image,
+      }));
+
+    const storeMatches: SearchResult[] = stores
+      .filter((s) => (s.nome ?? "").toLowerCase().includes(q))
+      .slice(0, 3)
+      .map((s) => ({
+        type: "store",
+        id: s.id,
+        name: s.nome ?? "Loja",
+      }));
+
+    return [...productMatches, ...storeMatches];
+  }, [products, searchQuery, stores]);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
-      if (searchRef.current && !searchRef.current.contains(event.target as Node)) {
+      const clickedOutsideDesktopSearch = !desktopSearchRef.current || !desktopSearchRef.current.contains(event.target as Node);
+      const clickedOutsideMobileSearch = !mobileSearchRef.current || !mobileSearchRef.current.contains(event.target as Node);
+      if (clickedOutsideDesktopSearch && clickedOutsideMobileSearch) {
         setShowSearchResults(false);
       }
       if (notifRef.current && !notifRef.current.contains(event.target as Node)) {
@@ -69,11 +88,7 @@ const Header = () => {
         return;
       }
 
-      const { data: userRow } = await supabase
-        .from("users")
-        .select("tipo")
-        .eq("id", data.session.user.id)
-        .maybeSingle();
+      const { data: userRow } = await supabase.from("users").select("tipo").eq("id", data.session.user.id).maybeSingle();
 
       if (!active) return;
       const tipo = userRow?.tipo?.toLowerCase() ?? "";
@@ -91,11 +106,7 @@ const Header = () => {
       }
 
       void (async () => {
-        const { data: userRow } = await supabase
-          .from("users")
-          .select("tipo")
-          .eq("id", currentSession.user.id)
-          .maybeSingle();
+        const { data: userRow } = await supabase.from("users").select("tipo").eq("id", currentSession.user.id).maybeSingle();
         if (!active) return;
         const tipo = userRow?.tipo?.toLowerCase() ?? "";
         setIsArtisan(tipo === "artesao" || tipo === "vendedor");
@@ -113,32 +124,33 @@ const Header = () => {
     setShowSearchResults(query.length > 0);
   };
 
-  const handleSelectResult = (type: SearchResult["type"], id: string) => {
-    if (type === "product") {
-      navigate(`/produto/${id}`);
+  const handleSelectResult = (result: SearchResult) => {
+    if (result.type === "product") {
+      navigate(`/produto/${result.id}`);
     } else {
-      navigate(`/loja/${id}`);
+      navigate(`/loja/${result.id}`);
     }
     setSearchQuery("");
     setShowSearchResults(false);
   };
 
   return (
-    <header className="sticky top-0 z-50 w-full border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
+    <header className="sticky top-0 z-50 w-full border-b bg-background">
       <div className="container px-4 md:px-6">
-        <div className="flex h-16 items-center justify-between gap-4">
-          <Link to="/" className="flex items-center space-x-2">
-            <span className="font-display text-2xl font-bold bg-gradient-to-r from-primary via-secondary to-accent bg-clip-text text-transparent">
+        <div className="flex h-16 items-center justify-between gap-2 sm:gap-4">
+          <Link to="/" className="flex items-center space-x-2 min-w-0">
+            <img src="/artify-logo-tab.jpeg" alt="Logo ARTIFY" className="h-8 w-8 object-contain" />
+            <span className="font-display text-xl sm:text-2xl font-bold bg-gradient-to-r from-primary via-secondary to-accent bg-clip-text text-transparent truncate">
               ARTIFY
             </span>
           </Link>
 
-          <div className="hidden md:flex flex-1 max-w-md mx-8" ref={searchRef}>
+          <div className="hidden md:flex flex-1 max-w-md mx-8" ref={desktopSearchRef}>
             <div className="relative w-full">
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
               <Input
                 type="search"
-                placeholder="Buscar produtos, artesaos..."
+                placeholder="Buscar produtos e lojas..."
                 className="w-full pl-10"
                 value={searchQuery}
                 onChange={(e) => handleSearch(e.target.value)}
@@ -152,45 +164,43 @@ const Header = () => {
               />
               {showSearchResults && searchResults.length > 0 && (
                 <Card className="absolute top-full mt-2 w-full z-50 max-h-96 overflow-hidden">
-                  <ScrollArea className="h-full">
+                  <div className="max-h-96 overflow-y-auto">
                     <div className="p-2">
-                      {searchResults.map((result, idx) => (
+                      {searchResults.map((result) => (
                         <button
-                          key={idx}
-                          onClick={() => handleSelectResult(result.type, result.item.id)}
+                          key={`${result.type}:${result.id}`}
+                          onClick={() => handleSelectResult(result)}
                           className="w-full p-3 text-left hover:bg-muted rounded-lg transition-colors flex items-center gap-3"
                         >
                           {result.type === "product" ? (
                             <>
-                              <img src={result.item.image} alt={result.item.name} className="w-12 h-12 rounded object-cover" />
+                              <img src={result.image} alt={result.name} className="w-12 h-12 rounded object-cover" />
                               <div>
-                                <p className="font-medium">{result.item.name}</p>
-                                <p className="text-sm text-muted-foreground">R$ {result.item.price.toFixed(2)}</p>
+                                <p className="font-medium">{result.name}</p>
+                                <p className="text-sm text-muted-foreground">{formatCurrencyBRL(result.price)}</p>
                               </div>
                             </>
                           ) : (
                             <>
-                              <img
-                                src={result.item.avatar}
-                                alt={result.item.storeName}
-                                className="w-12 h-12 rounded-full object-cover"
-                              />
+                              <div className="w-12 h-12 rounded bg-muted flex items-center justify-center">
+                                <Store className="h-5 w-5 text-muted-foreground" />
+                              </div>
                               <div>
-                                <p className="font-medium">{result.item.storeName}</p>
-                                <p className="text-sm text-muted-foreground">Loja • {result.item.specialty}</p>
+                                <p className="font-medium">{result.name}</p>
+                                <p className="text-sm text-muted-foreground">Loja</p>
                               </div>
                             </>
                           )}
                         </button>
                       ))}
                     </div>
-                  </ScrollArea>
+                  </div>
                 </Card>
               )}
             </div>
           </div>
 
-          <nav className="flex items-center gap-2">
+          <nav className="flex items-center gap-1 sm:gap-2">
             <Link to="/produtos">
               <Button variant="ghost" className="hidden lg:flex">
                 Produtos
@@ -201,43 +211,19 @@ const Header = () => {
                 Artesaos
               </Button>
             </Link>
-            <Link to="/blog">
-              <Button variant="ghost" className="hidden lg:flex">
-                Blog
-              </Button>
-            </Link>
-            <Link to="/eventos">
-              <Button variant="ghost" className="hidden lg:flex">
-                Eventos
-              </Button>
-            </Link>
-
-            <Link to="/mensagens">
-              <Button variant="ghost" size="icon">
-                <MessageSquare className="h-5 w-5" />
-              </Button>
-            </Link>
 
             <div className="relative" ref={notifRef}>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="relative"
-                onClick={() => setShowNotifications(!showNotifications)}
-              >
+              <Button variant="ghost" size="icon" className="relative" onClick={() => setShowNotifications(!showNotifications)}>
                 <Bell className="h-5 w-5" />
                 {unreadCount > 0 && (
-                  <Badge
-                    variant="destructive"
-                    className="absolute -top-1 -right-1 h-5 w-5 p-0 flex items-center justify-center text-xs"
-                  >
+                  <Badge variant="destructive" className="absolute -top-1 -right-1 h-5 w-5 p-0 flex items-center justify-center text-xs">
                     {unreadCount}
                   </Badge>
                 )}
               </Button>
 
               {showNotifications && (
-                <Card className="absolute top-full right-0 mt-2 w-80 z-50">
+                <Card className="absolute top-full right-0 mt-2 z-50 w-[min(22rem,calc(100vw-1rem))]">
                   <div className="p-4 border-b flex items-center justify-between">
                     <h3 className="font-semibold">Notificacoes</h3>
                     {unreadCount > 0 && (
@@ -246,7 +232,7 @@ const Header = () => {
                       </Button>
                     )}
                   </div>
-                  <ScrollArea className="max-h-96">
+                  <div className="max-h-96 overflow-y-auto">
                     <div className="p-2">
                       {notifications.length === 0 ? (
                         <p className="text-center text-muted-foreground py-8">Nenhuma notificacao</p>
@@ -255,16 +241,14 @@ const Header = () => {
                           <button
                             key={notif.id}
                             onClick={() => {
-                              markAsRead(notif.id);
+                              removeNotification(notif.id);
                               if (notif.link) navigate(notif.link);
                               setShowNotifications(false);
                             }}
-                            className={`w-full p-3 text-left hover:bg-muted rounded-lg transition-colors ${
-                              !notif.read ? "bg-primary/5" : ""
-                            }`}
+                            className={`w-full p-3 text-left hover:bg-muted rounded-lg transition-colors min-w-0 ${!notif.read ? "bg-primary/5" : ""}`}
                           >
                             <div className="flex items-start justify-between gap-2">
-                              <div className="flex-1">
+                              <div className="flex-1 min-w-0">
                                 <p className="font-medium text-sm">{notif.title}</p>
                                 <p className="text-xs text-muted-foreground mt-1">{notif.message}</p>
                                 <p className="text-xs text-muted-foreground mt-1">
@@ -280,22 +264,15 @@ const Header = () => {
                         ))
                       )}
                     </div>
-                  </ScrollArea>
+                  </div>
                 </Card>
               )}
             </div>
 
-            <Link to="/cliente">
+            <Link to="/cliente?tab=pedidos">
               <Button variant="ghost" size="icon" className="relative">
                 <Heart className="h-5 w-5" />
-                {favorites.length > 0 && (
-                  <Badge
-                    variant="secondary"
-                    className="absolute -top-1 -right-1 h-5 w-5 p-0 flex items-center justify-center text-xs"
-                  >
-                    {favorites.length}
-                  </Badge>
-                )}
+                {!isViewingOrders ? <span className="sr-only">Ir para meus pedidos</span> : null}
               </Button>
             </Link>
 
@@ -307,6 +284,61 @@ const Header = () => {
               </Button>
             </Link>
           </nav>
+        </div>
+
+        <div className="md:hidden pb-3" ref={mobileSearchRef}>
+          <div className="relative w-full">
+            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              type="search"
+              placeholder="Buscar produtos e lojas..."
+              className="w-full pl-10"
+              value={searchQuery}
+              onChange={(e) => handleSearch(e.target.value)}
+              onFocus={() => searchQuery && setShowSearchResults(true)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && searchQuery) {
+                  navigate(`/produtos?search=${searchQuery}`);
+                  setShowSearchResults(false);
+                }
+              }}
+            />
+            {showSearchResults && searchResults.length > 0 && (
+              <Card className="absolute top-full mt-2 w-full z-50 max-h-80 overflow-hidden">
+                <div className="max-h-80 overflow-y-auto">
+                  <div className="p-2">
+                    {searchResults.map((result) => (
+                      <button
+                        key={`mobile-${result.type}:${result.id}`}
+                        onClick={() => handleSelectResult(result)}
+                        className="w-full p-3 text-left hover:bg-muted rounded-lg transition-colors flex items-center gap-3"
+                      >
+                        {result.type === "product" ? (
+                          <>
+                            <img src={result.image} alt={result.name} className="w-12 h-12 rounded object-cover" />
+                            <div className="min-w-0">
+                              <p className="font-medium truncate">{result.name}</p>
+                              <p className="text-sm text-muted-foreground">{formatCurrencyBRL(result.price)}</p>
+                            </div>
+                          </>
+                        ) : (
+                          <>
+                            <div className="w-12 h-12 rounded bg-muted flex items-center justify-center">
+                              <Store className="h-5 w-5 text-muted-foreground" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="font-medium truncate">{result.name}</p>
+                              <p className="text-sm text-muted-foreground">Loja</p>
+                            </div>
+                          </>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </Card>
+            )}
+          </div>
         </div>
       </div>
     </header>

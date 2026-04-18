@@ -1,8 +1,8 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { ChevronDown, ChevronRight, Sparkles, Home, ShoppingBag, MapPin, Flame, Star, Leaf } from "lucide-react";
+import { ChevronDown, ChevronRight, Heart, Home, ShoppingBag } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
-import { products } from "@/data/products";
+import { useDatabaseProducts } from "@/hooks/useDatabaseProducts";
 import {
   Sidebar as SidebarUI,
   SidebarContent,
@@ -19,49 +19,51 @@ import {
   SidebarFooter,
 } from "@/components/ui/sidebar";
 
-const categoryNames = Array.from(new Set(products.map((p) => p.category))).sort();
-const categories = categoryNames.map((name) => ({
-  name,
-  count: products.filter((p) => p.category === name).length,
-}));
-
 const Sidebar = () => {
-  const [expandedCategories, setExpandedCategories] = useState<string[]>(["Cerâmica"]);
   const location = useLocation();
+  const { data: products = [] } = useDatabaseProducts();
+  const [expandedCategories, setExpandedCategories] = useState<string[]>([]);
+
+  const categories = useMemo(() => {
+    const categoryNames = Array.from(new Set(products.map((p) => p.category).filter(Boolean))).sort((a, b) => a.localeCompare(b));
+    return categoryNames.map((name) => ({
+      name,
+      count: products.filter((p) => p.category === name).length,
+    }));
+  }, [products]);
 
   const toggleCategory = (category: string) => {
-    setExpandedCategories((prev) =>
-      prev.includes(category)
-        ? prev.filter((c) => c !== category)
-        : [...prev, category]
-    );
+    setExpandedCategories((prev) => (prev.includes(category) ? prev.filter((c) => c !== category) : [...prev, category]));
   };
 
   return (
     <SidebarUI collapsible="icon" className="border-r-2">
-      <SidebarHeader className="border-b-2 border-primary/20 px-4 py-6 bg-gradient-to-br from-primary/5 to-secondary/5">
+      <SidebarHeader className="border-b-2 border-primary/20 px-4 py-6 bg-background">
         <div className="flex items-center gap-3">
-          <div className="p-2 rounded-lg bg-primary/10">
-            <Sparkles className="h-6 w-6 text-primary" />
-          </div>
+          <img
+            src="/artify-logo-tab.jpeg"
+            alt="Logo ARTIFY"
+            className="h-10 w-10 object-contain"
+            onError={(event) => {
+              event.currentTarget.style.display = "none";
+            }}
+          />
           <div className="flex-1 group-data-[collapsible=icon]:hidden">
             <h2 className="font-display text-2xl font-bold text-primary">ARTIFY</h2>
-            <p className="text-xs text-muted-foreground font-medium">Marketplace Artesanal</p>
           </div>
         </div>
       </SidebarHeader>
 
       <SidebarContent>
-        {/* Main Navigation */}
         <SidebarGroup>
-          <SidebarGroupLabel>Navegação</SidebarGroupLabel>
+          <SidebarGroupLabel>Navegacao</SidebarGroupLabel>
           <SidebarGroupContent>
             <SidebarMenu>
               <SidebarMenuItem>
                 <SidebarMenuButton asChild isActive={location.pathname === "/"}>
                   <Link to="/">
                     <Home className="h-4 w-4" />
-                    <span>Início</span>
+                    <span>Inicio</span>
                   </Link>
                 </SidebarMenuButton>
               </SidebarMenuItem>
@@ -77,10 +79,13 @@ const Sidebar = () => {
                 </SidebarMenuButton>
               </SidebarMenuItem>
               <SidebarMenuItem>
-                <SidebarMenuButton asChild isActive={location.pathname === "/localizacao"}>
-                  <Link to="/localizacao">
-                    <MapPin className="h-4 w-4" />
-                    <span>Perto de Você</span>
+                <SidebarMenuButton
+                  asChild
+                  isActive={location.pathname === "/artesaos" && new URLSearchParams(location.search).get("tab") === "seguindo"}
+                >
+                  <Link to="/artesaos?tab=seguindo">
+                    <Heart className="h-4 w-4" />
+                    <span>Seguindo</span>
                   </Link>
                 </SidebarMenuButton>
               </SidebarMenuItem>
@@ -88,7 +93,6 @@ const Sidebar = () => {
           </SidebarGroupContent>
         </SidebarGroup>
 
-        {/* Categories */}
         <SidebarGroup>
           <SidebarGroupLabel>Categorias</SidebarGroupLabel>
           <SidebarGroupContent>
@@ -99,17 +103,14 @@ const Sidebar = () => {
 
                 return (
                   <SidebarMenuItem key={category.name}>
-                    <SidebarMenuButton
-                      onClick={() => toggleCategory(category.name)}
-                      isActive={isActive}
-                    >
+                    <SidebarMenuButton onClick={() => toggleCategory(category.name)} isActive={isActive}>
                       {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
                       <span>{category.name}</span>
                       <Badge variant="secondary" className="ml-auto group-data-[collapsible=icon]:hidden">
                         {category.count}
                       </Badge>
                     </SidebarMenuButton>
-                    {isExpanded && (
+                    {isExpanded ? (
                       <SidebarMenuSub>
                         {products
                           .filter((p) => p.category === category.name)
@@ -118,63 +119,24 @@ const Sidebar = () => {
                             <SidebarMenuSubItem key={product.id}>
                               <SidebarMenuSubButton asChild>
                                 <Link to={`/produto/${product.id}`}>
-                                  <img
-                                    src={product.image}
-                                    alt={product.name}
-                                    className="h-5 w-5 rounded object-cover"
-                                  />
+                                  <img src={product.image} alt={product.name} className="h-5 w-5 rounded object-cover" />
                                   <span className="truncate">{product.name}</span>
                                 </Link>
                               </SidebarMenuSubButton>
                             </SidebarMenuSubItem>
                           ))}
                       </SidebarMenuSub>
-                    )}
+                    ) : null}
                   </SidebarMenuItem>
                 );
               })}
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
-
-        {/* Filters */}
-        <SidebarGroup>
-          <SidebarGroupLabel>Filtros</SidebarGroupLabel>
-          <SidebarGroupContent>
-            <SidebarMenu>
-              <SidebarMenuItem>
-                <SidebarMenuButton asChild>
-                  <Link to="/produtos?filter=promocao">
-                    <Flame className="h-4 w-4 text-destructive" />
-                    <span>Em Promoção</span>
-                  </Link>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-              <SidebarMenuItem>
-                <SidebarMenuButton asChild>
-                  <Link to="/produtos?filter=novos">
-                    <Star className="h-4 w-4 text-yellow-500" />
-                    <span>Novidades</span>
-                  </Link>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-              <SidebarMenuItem>
-                <SidebarMenuButton asChild>
-                  <Link to="/produtos?filter=sustentavel">
-                    <Leaf className="h-4 w-4 text-green-600" />
-                    <span>Sustentável</span>
-                  </Link>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            </SidebarMenu>
-          </SidebarGroupContent>
-        </SidebarGroup>
       </SidebarContent>
 
       <SidebarFooter className="border-t p-4">
-        <p className="text-xs text-muted-foreground text-center group-data-[collapsible=icon]:hidden">
-          © 2024 ARTIFY
-        </p>
+        <p className="text-xs text-muted-foreground text-center group-data-[collapsible=icon]:hidden">© 2026 ARTIFY</p>
       </SidebarFooter>
     </SidebarUI>
   );

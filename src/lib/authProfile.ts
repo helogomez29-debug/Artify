@@ -21,13 +21,18 @@ export const ensureUserProfile = async (user: User) => {
   const nome = pickDisplayName(user);
   const { data: existingProfile, error: existingProfileError } = await supabase
     .from("users")
-    .select("id, tipo")
+    .select("id, nome, tipo")
     .eq("id", user.id)
     .maybeSingle();
 
   if (existingProfileError) return existingProfileError;
 
   if (existingProfile) {
+    // Nao sobrescreve o nome escolhido manualmente pelo usuario.
+    // Atualiza apenas quando estiver vazio/nulo.
+    const currentName = typeof existingProfile.nome === "string" ? existingProfile.nome.trim() : "";
+    if (currentName.length > 0) return null;
+
     const { error } = await supabase.from("users").update({ nome }).eq("id", user.id);
     return error;
   }

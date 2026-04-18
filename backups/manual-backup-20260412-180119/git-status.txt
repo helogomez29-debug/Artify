@@ -1,0 +1,38 @@
+﻿ M src/App.tsx
+ M src/components/Footer.tsx
+ M src/components/Header.tsx
+ M src/components/MainLayout.tsx
+ M src/components/MiniCart.tsx
+ M src/components/ProductCard.tsx
+ M src/components/QuickViewModal.tsx
+ M src/components/Sidebar.tsx
+ M src/contexts/CartContext.tsx
+ M src/contexts/NotificationsContext.tsx
+ M src/data/artisans.ts
+ M src/data/products.ts
+ M src/hooks/useDatabaseProducts.ts
+ M src/lib/authProfile.ts
+ M src/lib/supabase.ts
+ M src/pages/Artisans.tsx
+ D src/pages/Blog.tsx
+ M src/pages/Cart.tsx
+ M src/pages/Checkout.tsx
+ M src/pages/ClientDashboard.tsx
+ D src/pages/Events.tsx
+ M src/pages/Index.tsx
+ M src/pages/Location.tsx
+ D src/pages/Messages.tsx
+ M src/pages/OrderStatus.tsx
+ M src/pages/ProductDetail.tsx
+ M src/pages/Products.tsx
+ M src/pages/Profile.tsx
+ M src/pages/SellerDashboard.tsx
+ M src/pages/StorePage.tsx
+ M supabase_cleanup_mock_data.sql
+ M supabase_google_auth.sql
+?? backups/artify-full-backup-20260410-224107/
+?? backups/checkpoint-20260411-201556/
+?? backups/manual-backup-20260412-180119/
+?? src/components/ProfileLocationGate.tsx
+?? src/lib/currency.ts
+?? src/lib/orderDb.ts

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
@@ -7,72 +7,242 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
-import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
-import { CreditCard, Smartphone, FileText, MapPin, Tag, Truck } from "lucide-react";
+import { Textarea } from "@/components/ui/textarea";
+import { ClipboardList, Truck } from "lucide-react";
 import { useCart } from "@/contexts/CartContext";
 import { toast } from "@/hooks/use-toast";
+import { supabase } from "@/lib/supabase";
+import { formatCurrencyBRL } from "@/lib/currency";
+import { isMissingColumnError } from "@/lib/orderDb";
+
+type PaymentMethod = "combinar_chat";
+
+interface OrderSnapshot {
+  id: string;
+  subtotal: number;
+  shipping: number;
+  total: number;
+  paymentMethod: PaymentMethod;
+  createdAt: string;
+  orderNote: string;
+  preferredContact: string;
+}
+
+const ORDER_STORAGE_PREFIX = "artify-order:";
+const ORDER_STATUS = "pedido_registrado";
 
 const Checkout = () => {
   const navigate = useNavigate();
   const { items: cartItems, subtotal, clearCart } = useCart();
-  const [paymentMethod, setPaymentMethod] = useState("pix");
-  const [couponCode, setCouponCode] = useState("");
-  const [appliedCoupon, setAppliedCoupon] = useState<{ code: string; discount: number } | null>(null);
-  const [cep, setCep] = useState("");
-  const [shippingCalculated, setShippingCalculated] = useState(false);
-  
-  const shipping = shippingCalculated ? (subtotal > 200 ? 0 : 15) : 0;
-  const discount = appliedCoupon ? (subtotal * appliedCoupon.discount) / 100 : 0;
-  const total = subtotal - discount + shipping;
+  const [isAuthenticated, setIsAuthenticated] = useState(false);
+  const [isSubmittingOrder, setIsSubmittingOrder] = useState(false);
+  const [orderNote, setOrderNote] = useState("");
+  const [preferredContact, setPreferredContact] = useState("");
 
-  const [address, setAddress] = useState({
-    street: "",
-    number: "",
-    complement: "",
-    neighborhood: "",
-    city: "",
-    state: "",
-    cep: ""
-  });
+  const paymentMethod: PaymentMethod = "combinar_chat";
+  const shipping = 0;
+  const total = subtotal + shipping;
 
-  const handleApplyCoupon = () => {
-    if (couponCode.toUpperCase() === "BEMVINDO10") {
-      setAppliedCoupon({ code: couponCode, discount: 10 });
-      toast({ title: "Cupom aplicado!", description: "10% de desconto" });
-    } else if (couponCode.toUpperCase() === "ARTIFY20") {
-      setAppliedCoupon({ code: couponCode, discount: 20 });
-      toast({ title: "Cupom aplicado!", description: "20% de desconto" });
-    } else {
-      toast({ title: "Cupom inválido", variant: "destructive" });
+  useEffect(() => {
+    let active = true;
+
+    const loadSession = async () => {
+      const { data } = await supabase.auth.getSession();
+      if (!active) return;
+      setIsAuthenticated(Boolean(data.session));
+    };
+
+    void loadSession();
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!active) return;
+      setIsAuthenticated(Boolean(session));
+    });
+
+    return () => {
+      active = false;
+      listener.subscription.unsubscribe();
+    };
+  }, []);
+
+  const insertOrderWithFallback = async (userId: string) => {
+    const cleanNote = orderNote.trim();
+    const cleanPreferredContact = preferredContact.trim();
+    const payloadCandidates: Array<Record<string, unknown>> = [
+      {
+        comprador_id: userId,
+        subtotal,
+        total,
+        frete: shipping,
+        status: ORDER_STATUS,
+        metodo_pagamento: paymentMethod,
+        observacao_pedido: cleanNote || null,
+        contato_preferido: cleanPreferredContact || null,
+        pagamento_confirmado: false,
+        separacao_artesao_confirmada: false,
+        entrega_combinada_confirmada: false,
+        produto_recebido_confirmado: false,
+      },
+      {
+        comprador_id: userId,
+        subtotal,
+        total,
+        frete: shipping,
+        status: ORDER_STATUS,
+        observacao_pedido: cleanNote || null,
+        contato_preferido: cleanPreferredContact || null,
+      },
+      {
+        comprador_id: userId,
+        subtotal,
+        total,
+        status: ORDER_STATUS,
+      },
+      {
+        comprador_id: userId,
+        status: ORDER_STATUS,
+      },
+      {
+        comprador_id: userId,
+      },
+    ];
+
+    let lastError: { message?: string; code?: string } | null = null;
+    for (const payload of payloadCandidates) {
+      const { data, error } = await supabase.from("pedido").insert(payload).select("*").single();
+      if (!error && data) {
+        const orderIdValue =
+          (typeof data.id === "string" || typeof data.id === "number" ? data.id : null) ??
+          (typeof data.pedido_id === "string" || typeof data.pedido_id === "number" ? data.pedido_id : null);
+        if (orderIdValue !== null) return String(orderIdValue);
+        throw new Error("Pedido criado, mas sem identificador retornado.");
+      }
+      if (!error) continue;
+      lastError = error;
+      if (!isMissingColumnError(error.code)) break;
+    }
+
+    throw new Error(lastError?.message ?? "Nao foi possivel criar o pedido.");
+  };
+
+  const insertOrderItemsWithFallback = async (orderId: string) => {
+    for (const item of cartItems) {
+      if (!item.id || typeof item.id !== "string") {
+        throw new Error("Um item do carrinho esta sem identificador valido.");
+      }
+
+      const itemPayloadCandidates: Array<Record<string, unknown>> = [
+        {
+          pedido_id: orderId,
+          produto_id: item.id,
+          quantidade: item.quantity,
+          preco_unitario: item.price,
+          subtotal: item.price * item.quantity,
+        },
+        {
+          pedido_id: orderId,
+          produto_id: item.id,
+          quantidade: item.quantity,
+        },
+        {
+          pedido_id: orderId,
+          produto_id: item.id,
+        },
+      ];
+
+      let saved = false;
+      let lastError: { message?: string; code?: string } | null = null;
+      for (const payload of itemPayloadCandidates) {
+        const { error } = await supabase.from("item_pedido").insert(payload);
+        if (!error) {
+          saved = true;
+          break;
+        }
+        lastError = error;
+        if (!isMissingColumnError(error.code)) break;
+      }
+
+      if (!saved) {
+        throw new Error(lastError?.message ?? "Falha ao salvar itens do pedido.");
+      }
     }
   };
 
-  const handleCalculateShipping = () => {
-    if (cep.length === 8 || cep.length === 9) {
-      setShippingCalculated(true);
-      toast({ title: "Frete calculado!", description: "Entrega em 5-7 dias úteis" });
-    } else {
-      toast({ title: "CEP inválido", description: "Digite apenas números", variant: "destructive" });
-    }
+  const deleteOrderByIdFlexible = async (orderId: string) => {
+    const byIdRes = await supabase.from("pedido").delete().eq("id", orderId);
+    const byLegacyIdRes = await supabase.from("pedido").delete().eq("pedido_id", orderId);
+    if (byIdRes.error && !isMissingColumnError(byIdRes.error.code)) return;
+    if (byLegacyIdRes.error && !isMissingColumnError(byLegacyIdRes.error.code)) return;
   };
 
-  const handleConfirmOrder = () => {
-    if (!address.street || !address.number || !cep || !shippingCalculated) {
+  const handleConfirmOrder = async () => {
+    if (!isAuthenticated) {
       toast({
-        title: "Endereço incompleto",
-        description: "Preencha todos os campos obrigatórios",
-        variant: "destructive"
+        title: "Login necessario",
+        description: "Entre com sua conta para finalizar a compra.",
+        variant: "destructive",
       });
+      navigate("/auth");
       return;
     }
 
-    const orderId = Math.random().toString(36).substring(7).toUpperCase();
-    clearCart();
-    navigate(`/pedido/${orderId}`);
-    toast({
-      title: "Pedido confirmado!",
-      description: `Pedido #${orderId} realizado com sucesso`,
-    });
+    setIsSubmittingOrder(true);
+
+    const { data: sessionData } = await supabase.auth.getSession();
+    const userId = sessionData.session?.user.id;
+
+    if (!userId) {
+      setIsSubmittingOrder(false);
+      toast({
+        title: "Sessao expirada",
+        description: "Entre novamente para concluir o pedido.",
+        variant: "destructive",
+      });
+      navigate("/auth");
+      return;
+    }
+
+    try {
+      const orderId = await insertOrderWithFallback(userId);
+
+      try {
+        await insertOrderItemsWithFallback(orderId);
+      } catch (error) {
+        await deleteOrderByIdFlexible(orderId);
+        throw error;
+      }
+
+      const snapshot: OrderSnapshot = {
+        id: orderId,
+        subtotal,
+        shipping,
+        total,
+        paymentMethod,
+        createdAt: new Date().toISOString(),
+        orderNote: orderNote.trim(),
+        preferredContact: preferredContact.trim(),
+      };
+      localStorage.setItem(`${ORDER_STORAGE_PREFIX}${orderId}`, JSON.stringify(snapshot));
+
+      clearCart();
+      navigate(`/pedido/${orderId}`);
+      toast({
+        title: "Pedido confirmado!",
+        description: `Pedido #${orderId} registrado para negociacao externa.`,
+      });
+    } catch (error) {
+      const rawMessage = error instanceof Error ? error.message : "Erro desconhecido ao salvar pedido.";
+      const message = rawMessage.toLowerCase().includes("infinite recursion detected in policy")
+        ? "As policies de pedido/item_pedido no Supabase estao em recursao. Rode novamente o arquivo supabase_google_auth.sql atualizado e tente de novo."
+        : rawMessage;
+      toast({
+        title: "Falha ao confirmar pedido",
+        description: `${message} O carrinho foi mantido para voce tentar novamente.`,
+        variant: "destructive",
+      });
+    } finally {
+      setIsSubmittingOrder(false);
+    }
   };
 
   if (cartItems.length === 0) {
@@ -80,12 +250,28 @@ const Checkout = () => {
       <div className="min-h-screen flex flex-col">
         <Header />
         <main className="flex-1 container px-4 md:px-6 py-12">
-          <Card className="p-12 text-center max-w-md mx-auto">
+          <Card className="p-6 md:p-12 text-center max-w-md mx-auto">
             <h2 className="text-2xl font-bold mb-4">Carrinho vazio</h2>
-            <p className="text-muted-foreground mb-6">
-              Adicione produtos ao carrinho para continuar
-            </p>
+            <p className="text-muted-foreground mb-6">Adicione produtos ao carrinho para continuar</p>
             <Button onClick={() => navigate("/produtos")}>Ver Produtos</Button>
+          </Card>
+        </main>
+        <Footer />
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return (
+      <div className="min-h-screen flex flex-col">
+        <Header />
+        <main className="flex-1 container px-4 md:px-6 py-12">
+          <Card className="p-6 md:p-12 text-center max-w-md mx-auto">
+            <h2 className="text-2xl font-bold mb-4">Login necessario</h2>
+            <p className="text-muted-foreground mb-6">
+              Visitantes podem visualizar o site, mas a compra e exclusiva para usuarios logados.
+            </p>
+            <Button onClick={() => navigate("/auth")}>Entrar para Continuar</Button>
           </Card>
         </main>
         <Footer />
@@ -98,186 +284,74 @@ const Checkout = () => {
       <Header />
       <main className="flex-1 bg-muted/30">
         <section className="container px-4 md:px-6 py-12">
-          <h1 className="text-4xl font-bold mb-8">Finalizar Pedido</h1>
+          <h1 className="text-3xl md:text-4xl font-bold mb-8">Finalizar Pedido</h1>
 
           <div className="grid lg:grid-cols-3 gap-8">
-            {/* Main Form */}
             <div className="lg:col-span-2 space-y-6">
-              {/* Products Summary */}
               <Card className="p-6">
                 <h2 className="text-xl font-bold mb-4">Produtos Selecionados</h2>
                 <div className="space-y-4">
                   {cartItems.map((item) => (
-                    <div key={item.id} className="flex gap-4">
-                      <img
-                        src={item.image}
-                        alt={item.name}
-                        className="w-20 h-20 rounded-lg object-cover"
-                      />
-                      <div className="flex-1">
+                    <div key={item.id} className="flex flex-col sm:flex-row gap-4">
+                      <img src={item.image} alt={item.name} className="w-full sm:w-20 h-40 sm:h-20 rounded-lg object-cover" />
+                      <div className="flex-1 min-w-0">
                         <h3 className="font-semibold">{item.name}</h3>
                         <p className="text-sm text-muted-foreground">Qtd: {item.quantity}</p>
-                        <p className="font-bold text-primary">
-                          R$ {(item.price * item.quantity).toFixed(2)}
-                        </p>
+                        <p className="font-bold text-primary">{formatCurrencyBRL(item.price * item.quantity)}</p>
                       </div>
                     </div>
                   ))}
                 </div>
               </Card>
 
-              {/* Delivery Address */}
               <Card className="p-6">
                 <div className="flex items-center gap-2 mb-4">
-                  <MapPin className="h-5 w-5 text-primary" />
-                  <h2 className="text-xl font-bold">Endereço de Entrega</h2>
+                  <ClipboardList className="h-5 w-5 text-primary" />
+                  <h2 className="text-xl font-bold">Informacoes Essenciais do Pedido</h2>
                 </div>
-                <div className="grid gap-4">
-                  <div className="grid md:grid-cols-3 gap-4">
-                    <div className="md:col-span-2 space-y-2">
-                      <Label htmlFor="street">Rua *</Label>
-                      <Input
-                        id="street"
-                        value={address.street}
-                        onChange={(e) => setAddress({ ...address, street: e.target.value })}
-                        placeholder="Nome da rua"
-                      />
-                    </div>
+                <div className="grid md:grid-cols-2 gap-4">
+                  <Card className="p-4">
                     <div className="space-y-2">
-                      <Label htmlFor="number">Número *</Label>
-                      <Input
-                        id="number"
-                        value={address.number}
-                        onChange={(e) => setAddress({ ...address, number: e.target.value })}
-                        placeholder="123"
+                      <Label htmlFor="order-note">Observacao do pedido (opcional)</Label>
+                      <Textarea
+                        id="order-note"
+                        rows={4}
+                        placeholder="Ex: prazo desejado, personalizacao, cor/tamanho."
+                        value={orderNote}
+                        onChange={(event) => setOrderNote(event.target.value)}
                       />
                     </div>
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="complement">Complemento</Label>
-                    <Input
-                      id="complement"
-                      value={address.complement}
-                      onChange={(e) => setAddress({ ...address, complement: e.target.value })}
-                      placeholder="Apto, bloco, etc"
-                    />
-                  </div>
-                  <div className="grid md:grid-cols-2 gap-4">
+                  </Card>
+                  <Card className="p-4">
                     <div className="space-y-2">
-                      <Label htmlFor="neighborhood">Bairro *</Label>
+                      <Label htmlFor="preferred-contact">Canal de retorno preferido (opcional)</Label>
                       <Input
-                        id="neighborhood"
-                        value={address.neighborhood}
-                        onChange={(e) => setAddress({ ...address, neighborhood: e.target.value })}
-                        placeholder="Bairro"
+                        id="preferred-contact"
+                        placeholder="Ex: WhatsApp, Instagram, e-mail"
+                        value={preferredContact}
+                        onChange={(event) => setPreferredContact(event.target.value)}
                       />
                     </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="city">Cidade *</Label>
-                      <Input
-                        id="city"
-                        value={address.city}
-                        onChange={(e) => setAddress({ ...address, city: e.target.value })}
-                        placeholder="Cidade"
-                      />
-                    </div>
-                  </div>
+                  </Card>
                 </div>
-              </Card>
-
-              {/* Payment Method */}
-              <Card className="p-6">
-                <div className="flex items-center gap-2 mb-4">
-                  <CreditCard className="h-5 w-5 text-primary" />
-                  <h2 className="text-xl font-bold">Método de Pagamento</h2>
+                <div className="mt-4">
+                  <p className="text-xs text-muted-foreground">
+                    Pagamento, frete e entrega sao combinados fora da plataforma. O ARTIFY registra o pedido para acompanhamento da negociacao.
+                  </p>
                 </div>
-                <RadioGroup value={paymentMethod} onValueChange={setPaymentMethod}>
-                  <div className="flex items-center space-x-2 p-4 border rounded-lg">
-                    <RadioGroupItem value="pix" id="pix" />
-                    <Label htmlFor="pix" className="flex items-center gap-2 cursor-pointer flex-1">
-                      <Smartphone className="h-5 w-5" />
-                      <div>
-                        <p className="font-medium">PIX</p>
-                        <p className="text-sm text-muted-foreground">Pagamento instantâneo</p>
-                      </div>
-                    </Label>
-                  </div>
-                  <div className="flex items-center space-x-2 p-4 border rounded-lg">
-                    <RadioGroupItem value="card" id="card" />
-                    <Label htmlFor="card" className="flex items-center gap-2 cursor-pointer flex-1">
-                      <CreditCard className="h-5 w-5" />
-                      <div>
-                        <p className="font-medium">Cartão de Crédito</p>
-                        <p className="text-sm text-muted-foreground">Em até 12x sem juros</p>
-                      </div>
-                    </Label>
-                  </div>
-                  <div className="flex items-center space-x-2 p-4 border rounded-lg">
-                    <RadioGroupItem value="boleto" id="boleto" />
-                    <Label htmlFor="boleto" className="flex items-center gap-2 cursor-pointer flex-1">
-                      <FileText className="h-5 w-5" />
-                      <div>
-                        <p className="font-medium">Boleto Bancário</p>
-                        <p className="text-sm text-muted-foreground">Vencimento em 3 dias</p>
-                      </div>
-                    </Label>
-                  </div>
-                </RadioGroup>
               </Card>
             </div>
 
-            {/* Order Summary Sidebar */}
             <div>
               <Card className="p-6 sticky top-20">
                 <h2 className="text-xl font-bold mb-4">Resumo do Pedido</h2>
 
-                {/* Coupon */}
                 <div className="space-y-2 mb-4">
-                  <Label htmlFor="coupon">
-                    <Tag className="h-4 w-4 inline mr-1" />
-                    Cupom de Desconto
-                  </Label>
-                  <div className="flex gap-2">
-                    <Input
-                      id="coupon"
-                      placeholder="Digite o cupom"
-                      value={couponCode}
-                      onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
-                    />
-                    <Button variant="secondary" onClick={handleApplyCoupon}>
-                      Aplicar
-                    </Button>
-                  </div>
-                  {appliedCoupon && (
-                    <p className="text-xs text-green-600">
-                      Cupom "{appliedCoupon.code}" aplicado! {appliedCoupon.discount}% OFF
-                    </p>
-                  )}
-                </div>
-
-                {/* Shipping */}
-                <div className="space-y-2 mb-4">
-                  <Label htmlFor="cep">
+                  <Label>
                     <Truck className="h-4 w-4 inline mr-1" />
-                    Calcular Frete
+                    Entrega
                   </Label>
-                  <div className="flex gap-2">
-                    <Input
-                      id="cep"
-                      placeholder="00000-000"
-                      value={cep}
-                      onChange={(e) => setCep(e.target.value.replace(/\D/g, ''))}
-                      maxLength={9}
-                    />
-                    <Button variant="secondary" onClick={handleCalculateShipping}>
-                      Calcular
-                    </Button>
-                  </div>
-                  {shippingCalculated && (
-                    <p className="text-xs text-green-600">
-                      Frete calculado • Entrega em 5-7 dias
-                    </p>
-                  )}
+                  <p className="text-xs text-muted-foreground">Entrega e envio sao combinados diretamente com o artesao.</p>
                 </div>
 
                 <Separator className="my-4" />
@@ -285,37 +359,21 @@ const Checkout = () => {
                 <div className="space-y-3">
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Subtotal</span>
-                    <span className="font-medium">R$ {subtotal.toFixed(2)}</span>
+                    <span className="font-medium">{formatCurrencyBRL(subtotal)}</span>
                   </div>
-                  {appliedCoupon && (
-                    <div className="flex justify-between text-green-600">
-                      <span>Desconto ({appliedCoupon.discount}%)</span>
-                      <span>-R$ {discount.toFixed(2)}</span>
-                    </div>
-                  )}
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Frete</span>
-                    <span className="font-medium">
-                      {!shippingCalculated
-                        ? "Calcular"
-                        : shipping === 0
-                        ? "Grátis"
-                        : `R$ ${shipping.toFixed(2)}`}
-                    </span>
+                    <span className="font-medium">A combinar com o artesao</span>
                   </div>
                   <Separator />
                   <div className="flex justify-between text-lg font-bold">
                     <span>Total</span>
-                    <span className="text-primary">R$ {total.toFixed(2)}</span>
+                    <span className="text-primary">{formatCurrencyBRL(total)}</span>
                   </div>
                 </div>
 
-                <Button
-                  className="w-full mt-6"
-                  size="lg"
-                  onClick={handleConfirmOrder}
-                >
-                  Confirmar Pedido
+                <Button className="w-full mt-6" size="lg" onClick={() => void handleConfirmOrder()} disabled={isSubmittingOrder}>
+                  {isSubmittingOrder ? "Confirmando..." : "Confirmar Pedido"}
                 </Button>
               </Card>
             </div>

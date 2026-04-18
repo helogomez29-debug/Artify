@@ -25,6 +25,9 @@ const toUiProduct = (
     preco: number;
     loja_id: string;
     image_data_url?: string | null;
+    estoque?: number | null;
+    aceita_parcelamento?: boolean | null;
+    max_parcelas?: number | null;
   },
   storesById: Map<string, DbStore>,
   usersById: Map<string, { id: string; nome: string; tipo: string }>,
@@ -41,7 +44,9 @@ const toUiProduct = (
     category: row.categoria ?? "Artesanal",
     image: row.image_data_url ?? "/placeholder.svg",
     materials: ["Nao informado"],
-    stock: 999,
+    stock: Math.max(0, Number(row.estoque ?? 1)),
+    acceptsInstallments: Boolean(row.aceita_parcelamento ?? false),
+    maxInstallments: Math.max(1, Number(row.max_parcelas ?? 1)),
     loja_id: row.loja_id,
   };
 };
@@ -76,24 +81,44 @@ const fetchProducts = async (): Promise<DatabaseProduct[]> => {
     storesError = legacyStoresError;
   }
 
-  const { data: productsWithImageAndCategory, error: productsWithImageAndCategoryError } = await supabase
+  const { data: productsWithFinanceAndImageAndCategory, error: productsWithFinanceAndImageAndCategoryError } = await supabase
     .from("produto")
-    .select("id, nome, descricao, categoria, preco, loja_id, image_data_url")
+    .select("id, nome, descricao, categoria, preco, loja_id, image_data_url, estoque, aceita_parcelamento, max_parcelas")
     .order("nome");
 
-  let productRows = productsWithImageAndCategory;
-  let productError = productsWithImageAndCategoryError;
+  let productRows = productsWithFinanceAndImageAndCategory;
+  let productError = productsWithFinanceAndImageAndCategoryError;
 
   // Compatibilidade com banco parcialmente migrado:
   // tenta preservar o maximo de dados possiveis (categoria e/ou imagem).
-  if (productsWithImageAndCategoryError?.code === "42703" || productsWithImageAndCategoryError?.code === "PGRST204") {
+  if (productsWithFinanceAndImageAndCategoryError?.code === "42703" || productsWithFinanceAndImageAndCategoryError?.code === "PGRST204") {
+    const { data: productsWithImageAndCategoryOnly, error: productsWithImageAndCategoryOnlyError } = await supabase
+      .from("produto")
+      .select("id, nome, descricao, categoria, preco, loja_id, image_data_url")
+      .order("nome");
+
+    if (!productsWithImageAndCategoryOnlyError) {
+      productRows = (productsWithImageAndCategoryOnly ?? []).map((row) => ({
+        ...row,
+        estoque: 1,
+        aceita_parcelamento: false,
+        max_parcelas: 1,
+      }));
+      productError = null;
+    } else {
     const { data: productsWithCategoryOnly, error: productsWithCategoryOnlyError } = await supabase
       .from("produto")
       .select("id, nome, descricao, categoria, preco, loja_id")
       .order("nome");
 
     if (!productsWithCategoryOnlyError) {
-      productRows = (productsWithCategoryOnly ?? []).map((row) => ({ ...row, image_data_url: null }));
+      productRows = (productsWithCategoryOnly ?? []).map((row) => ({
+        ...row,
+        image_data_url: null,
+        estoque: 1,
+        aceita_parcelamento: false,
+        max_parcelas: 1,
+      }));
       productError = null;
     } else {
       const { data: productsWithImageOnly, error: productsWithImageOnlyError } = await supabase
@@ -102,16 +127,30 @@ const fetchProducts = async (): Promise<DatabaseProduct[]> => {
         .order("nome");
 
       if (!productsWithImageOnlyError) {
-        productRows = (productsWithImageOnly ?? []).map((row) => ({ ...row, categoria: null }));
+        productRows = (productsWithImageOnly ?? []).map((row) => ({
+          ...row,
+          categoria: null,
+          estoque: 1,
+          aceita_parcelamento: false,
+          max_parcelas: 1,
+        }));
         productError = null;
       } else {
         const { data: productsLegacy, error: productsLegacyError } = await supabase
           .from("produto")
           .select("id, nome, descricao, preco, loja_id")
           .order("nome");
-        productRows = (productsLegacy ?? []).map((row) => ({ ...row, categoria: null, image_data_url: null }));
+        productRows = (productsLegacy ?? []).map((row) => ({
+          ...row,
+          categoria: null,
+          image_data_url: null,
+          estoque: 1,
+          aceita_parcelamento: false,
+          max_parcelas: 1,
+        }));
         productError = productsLegacyError;
       }
+    }
     }
   }
 
@@ -142,7 +181,16 @@ export const useCreateDatabaseProduct = () => {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (input: { nome: string; descricao: string; categoria: string; preco: number; loja_id: string }) => {
+    mutationFn: async (input: {
+      nome: string;
+      descricao: string;
+      categoria: string;
+      preco: number;
+      loja_id: string;
+      estoque: number;
+      aceita_parcelamento: boolean;
+      max_parcelas: number;
+    }) => {
       const { data, error } = await supabase
         .from("produto")
         .insert({
@@ -151,6 +199,9 @@ export const useCreateDatabaseProduct = () => {
           categoria: input.categoria,
           preco: input.preco,
           loja_id: input.loja_id,
+          estoque: input.estoque,
+          aceita_parcelamento: input.aceita_parcelamento,
+          max_parcelas: input.max_parcelas,
         })
         .select("id")
         .single();
@@ -189,6 +240,56 @@ export const useDeleteDatabaseProduct = () => {
     mutationFn: async (productId: string) => {
       const { error } = await supabase.from("produto").delete().eq("id", productId);
       if (error) throw error;
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: PRODUCTS_QUERY_KEY });
+    },
+  });
+};
+
+export const useUpdateDatabaseProduct = () => {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async (input: {
+      id: string;
+      nome: string;
+      descricao: string;
+      categoria: string;
+      preco: number;
+      estoque: number;
+      aceita_parcelamento: boolean;
+      max_parcelas: number;
+    }) => {
+      const payload = {
+        nome: input.nome,
+        descricao: input.descricao,
+        categoria: input.categoria,
+        preco: input.preco,
+        estoque: input.estoque,
+        aceita_parcelamento: input.aceita_parcelamento,
+        max_parcelas: input.max_parcelas,
+      };
+
+      const { error } = await supabase.from("produto").update(payload).eq("id", input.id);
+      if (!error) return;
+
+      // Compatibilidade com banco legado sem colunas financeiras.
+      if (error.code === "42703" || error.code === "PGRST204") {
+        const { error: legacyError } = await supabase
+          .from("produto")
+          .update({
+            nome: input.nome,
+            descricao: input.descricao,
+            categoria: input.categoria,
+            preco: input.preco,
+          })
+          .eq("id", input.id);
+        if (legacyError) throw legacyError;
+        return;
+      }
+
+      throw error;
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: PRODUCTS_QUERY_KEY });

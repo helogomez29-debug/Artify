@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import ProductCard from "@/components/ProductCard";
 import MainLayout from "@/components/MainLayout";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -7,9 +8,20 @@ import { useDatabaseProducts } from "@/hooks/useDatabaseProducts";
 
 const Products = () => {
   const [sortBy, setSortBy] = useState("featured");
+  const [searchParams] = useSearchParams();
   const { data: products = [], isLoading, error } = useDatabaseProducts();
+  const searchTerm = searchParams.get("search")?.trim().toLowerCase() ?? "";
 
-  const sortedProducts = [...products].sort((a, b) => {
+  const filteredProducts = searchTerm
+    ? products.filter((product) => {
+        const name = product.name.toLowerCase();
+        const category = product.category.toLowerCase();
+        const artist = product.artist.toLowerCase();
+        return name.includes(searchTerm) || category.includes(searchTerm) || artist.includes(searchTerm);
+      })
+    : products;
+
+  const sortedProducts = [...filteredProducts].sort((a, b) => {
     if (sortBy === "price-low") return a.price - b.price;
     if (sortBy === "price-high") return b.price - a.price;
     if (sortBy === "newest") return b.id.localeCompare(a.id);

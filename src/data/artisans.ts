@@ -10,9 +10,9 @@ export interface Artisan {
   totalProducts: number;
   location: string;
   categories: string[];
-  activeCoupons: { code: string; discount: number; minValue: number }[];
   memberSince: string;
 }
 
 // Base estatica desativada: a aplicacao deve priorizar dados reais do banco.
 export const artisans: Artisan[] = [];
+

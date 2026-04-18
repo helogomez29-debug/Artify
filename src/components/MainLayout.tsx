@@ -17,7 +17,7 @@ const MainLayout = ({ children, showSidebar = true }: MainLayoutProps) => {
           <div className="flex min-h-screen w-full">
             <Sidebar />
             <main className="flex-1 w-full">
-              <div className="sticky top-0 z-10 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 border-b px-4 py-3">
+              <div className="sticky top-0 z-10 bg-background border-b px-4 py-2">
                 <SidebarTrigger />
               </div>
               {children}

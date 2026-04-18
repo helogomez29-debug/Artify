@@ -9,6 +9,8 @@ export interface Product {
   materials: string[];
   dimensions?: string;
   stock: number;
+  acceptsInstallments: boolean;
+  maxInstallments: number;
 }
 
 // Base estatica desativada: a aplicacao deve priorizar dados reais do banco.

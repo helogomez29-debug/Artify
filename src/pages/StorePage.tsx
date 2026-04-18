@@ -6,11 +6,12 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Separator } from "@/components/ui/separator";
-import { Star, MapPin, Calendar, Heart, Tag } from "lucide-react";
-import { useFollowedStores } from "@/contexts/FollowedStoresContext";
+import { MapPin, Calendar, Heart, Phone, Mail, ExternalLink } from "lucide-react";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { supabase } from "@/lib/supabase";
 import { useDatabaseProducts } from "@/hooks/useDatabaseProducts";
+import { getStoreLikeSummary, toggleStoreLike } from "@/lib/likes";
+import { toast } from "@/hooks/use-toast";
 
 interface StoreRow {
   id: string;
@@ -19,18 +20,42 @@ interface StoreRow {
   background_image_data_url: string | null;
 }
 
+const buildWhatsAppLink = (value: string | null | undefined) => {
+  if (!value) return null;
+  const digits = value.replace(/\D/g, "");
+  if (digits.length < 10) return null;
+  const normalizedDigits = digits.length <= 11 ? `55${digits}` : digits;
+  return `https://wa.me/${normalizedDigits}`;
+};
+
+const buildInstagramLink = (value: string | null | undefined) => {
+  if (!value) return null;
+  const cleaned = value.trim().replace(/^@+/, "").replace(/\s+/g, "");
+  if (!cleaned) return null;
+  if (cleaned.startsWith("http://") || cleaned.startsWith("https://")) return cleaned;
+  return `https://instagram.com/${cleaned}`;
+};
+
 const StorePage = () => {
   const { id } = useParams<{ id: string }>();
-  const { isFollowing, toggleFollow } = useFollowedStores();
   const [sortBy, setSortBy] = useState("featured");
   const [selectedSector, setSelectedSector] = useState("all");
   const [store, setStore] = useState<StoreRow | null>(null);
   const [artisanName, setArtisanName] = useState("Artesao");
   const [artisanAvatar, setArtisanAvatar] = useState<string | null>(null);
+  const [artisanLocation, setArtisanLocation] = useState("Localizacao nao informada");
+  const [artisanWhatsapp, setArtisanWhatsapp] = useState<string | null>(null);
+  const [artisanInstagram, setArtisanInstagram] = useState<string | null>(null);
+  const [artisanContactEmail, setArtisanContactEmail] = useState<string | null>(null);
+  const [artisanExtraContact, setArtisanExtraContact] = useState<string | null>(null);
   const [isLoadingStore, setIsLoadingStore] = useState(true);
   const [hasStoreError, setHasStoreError] = useState(false);
   const [avatarFailed, setAvatarFailed] = useState(false);
   const { data: products = [], isLoading: isLoadingProducts } = useDatabaseProducts();
+  const [followersCount, setFollowersCount] = useState(0);
+  const [followingByMe, setFollowingByMe] = useState(false);
+  const [followSupported, setFollowSupported] = useState(true);
+  const [isUpdatingFollow, setIsUpdatingFollow] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -71,19 +96,39 @@ const StorePage = () => {
       setStore(storeRow);
       setAvatarFailed(false);
 
-      const { data: userWithAvatar } = await supabase
+      const { data: userWithAvatar, error: userWithAvatarError } = await supabase
         .from("users")
-        .select("nome, avatar_image_data_url")
+        .select("nome, avatar_image_data_url, cidade, estado, whatsapp, instagram, contato_email, contato_externo")
         .eq("id", storeRow.artesao_id)
         .maybeSingle();
       let userRow = userWithAvatar;
-      if (!userWithAvatar) {
+      let userError = userWithAvatarError;
+
+      if (userWithAvatarError?.code === "42703" || userWithAvatarError?.code === "PGRST204") {
         const { data: legacyUserRow } = await supabase.from("users").select("nome").eq("id", storeRow.artesao_id).maybeSingle();
-        userRow = legacyUserRow ? { ...legacyUserRow, avatar_image_data_url: null } : null;
+        userRow = legacyUserRow
+          ? { ...legacyUserRow, avatar_image_data_url: null, cidade: null, estado: null, whatsapp: null, instagram: null, contato_email: null, contato_externo: null }
+          : null;
+        userError = null;
+      } else if (!userWithAvatar) {
+        const { data: legacyUserRow } = await supabase.from("users").select("nome").eq("id", storeRow.artesao_id).maybeSingle();
+        userRow = legacyUserRow
+          ? { ...legacyUserRow, avatar_image_data_url: null, cidade: null, estado: null, whatsapp: null, instagram: null, contato_email: null, contato_externo: null }
+          : null;
       }
       if (!active) return;
+      if (userError) {
+        setArtisanLocation("Localizacao nao informada");
+      }
       setArtisanName(userRow?.nome ?? "Artesao");
       setArtisanAvatar(userRow?.avatar_image_data_url ?? null);
+      setArtisanWhatsapp(typeof userRow?.whatsapp === "string" && userRow.whatsapp.trim() ? userRow.whatsapp.trim() : null);
+      setArtisanInstagram(typeof userRow?.instagram === "string" && userRow.instagram.trim() ? userRow.instagram.trim() : null);
+      setArtisanContactEmail(typeof userRow?.contato_email === "string" && userRow.contato_email.trim() ? userRow.contato_email.trim() : null);
+      setArtisanExtraContact(typeof userRow?.contato_externo === "string" && userRow.contato_externo.trim() ? userRow.contato_externo.trim() : null);
+      const city = typeof userRow?.cidade === "string" ? userRow.cidade.trim() : "";
+      const state = typeof userRow?.estado === "string" ? userRow.estado.trim().toUpperCase() : "";
+      setArtisanLocation(city && state ? `${city} - ${state}` : "Localizacao nao informada");
       setIsLoadingStore(false);
     };
 
@@ -119,6 +164,54 @@ const StorePage = () => {
     if (selectedSector === "all") return storeProducts;
     return storeProducts.filter((product) => (product.category ?? "").toLowerCase() === selectedSector.toLowerCase());
   }, [selectedSector, storeProducts]);
+
+  useEffect(() => {
+    const loadLikes = async () => {
+      if (!store?.id) return;
+      const { data: sessionData } = await supabase.auth.getSession();
+      const userId = sessionData.session?.user.id ?? null;
+      const summary = await getStoreLikeSummary(store.id, userId);
+      setFollowersCount(summary.likesCount);
+      setFollowingByMe(summary.likedByMe);
+      setFollowSupported(summary.supported);
+    };
+    void loadLikes();
+  }, [store?.id]);
+  const whatsappLink = useMemo(() => buildWhatsAppLink(artisanWhatsapp), [artisanWhatsapp]);
+  const instagramLink = useMemo(() => buildInstagramLink(artisanInstagram), [artisanInstagram]);
+  const hasAnyContact = Boolean(artisanWhatsapp || artisanInstagram || artisanContactEmail || artisanExtraContact);
+
+  const handleToggleStoreLike = async () => {
+    if (!store?.id) return;
+    const { data: sessionData } = await supabase.auth.getSession();
+    const userId = sessionData.session?.user.id;
+    if (!userId) {
+      toast({
+        title: "Login necessario",
+        description: "Entre na conta para seguir esta loja.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    setIsUpdatingFollow(true);
+    const previousLiked = followingByMe;
+    setFollowingByMe(!previousLiked);
+    setFollowersCount((prev) => Math.max(0, prev + (previousLiked ? -1 : 1)));
+
+    const { error } = await toggleStoreLike(store.id, userId, previousLiked);
+    setIsUpdatingFollow(false);
+
+    if (error) {
+      setFollowingByMe(previousLiked);
+      setFollowersCount((prev) => Math.max(0, prev + (previousLiked ? 1 : -1)));
+      toast({
+        title: "Falha ao seguir loja",
+        description: error.message,
+        variant: "destructive",
+      });
+    }
+  };
 
   if (isLoadingStore) {
     return (
@@ -178,14 +271,9 @@ const StorePage = () => {
                     <p className="text-lg text-muted-foreground mb-3">{artisanName}</p>
 
                     <div className="flex flex-wrap gap-4 text-sm">
-                      <div className="flex items-center gap-1">
-                        <Star className="h-4 w-4 fill-primary text-primary" />
-                        <span className="font-medium">Novo</span>
-                        <span className="text-muted-foreground">(avaliacoes em breve)</span>
-                      </div>
                       <div className="flex items-center gap-1 text-muted-foreground">
                         <MapPin className="h-4 w-4" />
-                        <span>Brasil</span>
+                        <span>{artisanLocation}</span>
                       </div>
                       <div className="flex items-center gap-1 text-muted-foreground">
                         <Calendar className="h-4 w-4" />
@@ -194,15 +282,18 @@ const StorePage = () => {
                     </div>
                   </div>
 
-                  <Button
-                    size="lg"
-                    variant={isFollowing(store.id) ? "default" : "outline"}
-                    onClick={() => toggleFollow(store.id, store.nome)}
-                    className="gap-2"
-                  >
-                    <Heart className={`h-4 w-4 ${isFollowing(store.id) ? "fill-current" : ""}`} />
-                    {isFollowing(store.id) ? "Seguindo" : "Seguir Loja"}
-                  </Button>
+                  {followSupported ? (
+                    <Button
+                      size="lg"
+                      variant={followingByMe ? "default" : "outline"}
+                      onClick={() => void handleToggleStoreLike()}
+                      className="gap-2"
+                      disabled={isUpdatingFollow}
+                    >
+                      <Heart className={`h-4 w-4 ${followingByMe ? "fill-current" : ""}`} />
+                      {followingByMe ? "Seguindo" : "Seguir loja"}
+                    </Button>
+                  ) : null}
                 </div>
 
                 <Separator className="my-4" />
@@ -210,6 +301,7 @@ const StorePage = () => {
                 <div className="flex flex-wrap gap-2">
                   <Badge variant="secondary">Artesanal</Badge>
                   <Badge variant="secondary">Autoral</Badge>
+                  {followSupported ? <Badge variant="outline">{followersCount} usuarios seguem esta loja</Badge> : null}
                 </div>
               </div>
             </div>
@@ -222,6 +314,9 @@ const StorePage = () => {
                 <p className="text-muted-foreground">
                   Esta loja pertence ao artesao {artisanName}. Explore os produtos abaixo e acompanhe as novidades.
                 </p>
+                <div className="mt-4 text-sm text-muted-foreground">
+                  <p>As avaliacoes de clientes aparecem apenas na pagina de cada produto.</p>
+                </div>
               </Card>
 
               <div>
@@ -270,13 +365,6 @@ const StorePage = () => {
             </div>
 
             <div className="space-y-6">
-              <Card className="p-6">
-                <div className="flex items-center gap-2 mb-4">
-                  <Tag className="h-5 w-5 text-primary" />
-                  <h3 className="font-bold text-lg">Cupons Ativos</h3>
-                </div>
-                <p className="text-sm text-muted-foreground">Cupons publicos em breve.</p>
-              </Card>
 
               <Card className="p-6">
                 <h3 className="font-bold text-lg mb-4">Estatisticas</h3>
@@ -288,7 +376,7 @@ const StorePage = () => {
                   <Separator />
                   <div className="flex justify-between">
                     <span className="text-muted-foreground">Seguidores</span>
-                    <span className="font-semibold">-</span>
+                    <span className="font-semibold">{followSupported ? followersCount : "-"}</span>
                   </div>
                   <Separator />
                   <div className="flex justify-between">
@@ -300,9 +388,46 @@ const StorePage = () => {
 
               <Card className="p-6">
                 <h3 className="font-bold text-lg mb-4">Contato</h3>
-                <Link to={`/mensagens?store=${store.id}`}>
-                  <Button className="w-full">Enviar Mensagem</Button>
-                </Link>
+                {hasAnyContact ? (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap gap-2">
+                      {whatsappLink ? (
+                        <Button asChild size="sm" className="gap-2">
+                          <a href={whatsappLink} target="_blank" rel="noreferrer">
+                            <Phone className="h-4 w-4" />
+                            WhatsApp
+                          </a>
+                        </Button>
+                      ) : null}
+                      {instagramLink ? (
+                        <Button asChild size="sm" variant="outline" className="gap-2">
+                          <a href={instagramLink} target="_blank" rel="noreferrer">
+                            <ExternalLink className="h-4 w-4" />
+                            Instagram
+                          </a>
+                        </Button>
+                      ) : null}
+                      {artisanContactEmail ? (
+                        <Button asChild size="sm" variant="outline" className="gap-2">
+                          <a href={`mailto:${artisanContactEmail}`}>
+                            <Mail className="h-4 w-4" />
+                            E-mail
+                          </a>
+                        </Button>
+                      ) : null}
+                    </div>
+                    <div className="text-xs text-muted-foreground space-y-1">
+                      {artisanWhatsapp ? <p>WhatsApp: {artisanWhatsapp}</p> : null}
+                      {artisanInstagram ? <p>Instagram: {artisanInstagram}</p> : null}
+                      {artisanContactEmail ? <p>E-mail: {artisanContactEmail}</p> : null}
+                      {artisanExtraContact ? <p>Outros contatos: {artisanExtraContact}</p> : null}
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-sm text-muted-foreground">
+                    Este artesao ainda nao publicou contato externo. Finalize o pedido e acompanhe nesta pagina.
+                  </p>
+                )}
               </Card>
             </div>
           </div>
@@ -313,3 +438,4 @@ const StorePage = () => {
 };
 
 export default StorePage;
+
